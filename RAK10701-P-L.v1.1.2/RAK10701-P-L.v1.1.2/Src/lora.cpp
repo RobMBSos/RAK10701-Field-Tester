@@ -6,8 +6,15 @@
 uint8_t g_sendIntervalLimit = 0;
 
 uint8_t g_discoveryMode = 0;
+uint8_t g_probeMode = PROBE_MODE_LEGACY;
 
 time_t g_sendTime = 0;
+probeResult_t g_lastProbeResult = {0};
+
+static uint8_t bidirectionalFrame[BIDIRECTIONAL_FRAME_SIZE] = {0};
+static uint16_t g_probeSessionId = 0;
+static uint16_t g_probeSequence = 0;
+static uint16_t g_pendingProbeSequence = 0;
 
 discoveryStatus_t discoveryStatus =
 	{
@@ -72,8 +79,113 @@ snrDate_t snrDate =
 		.updateState = false,
 		.origdate = {0},
 		.mapDate = {0},
-		.count = 0,
+	.count = 0,
 };
+
+static uint16_t clampRoundTrip(uint32_t roundTripMs)
+{
+	if (roundTripMs > 65535)
+	{
+		return 65535;
+	}
+	return (uint16_t)roundTripMs;
+}
+
+static uint8_t encodeAckRssi(int16_t rssi)
+{
+	int16_t encoded = rssi + 200;
+	if (encoded < 0)
+	{
+		encoded = 0;
+	}
+	if (encoded > 255)
+	{
+		encoded = 255;
+	}
+	return (uint8_t)encoded;
+}
+
+static uint8_t encodeAckSnr(int8_t snr)
+{
+	int16_t encoded = snr + 32;
+	if (encoded < 0)
+	{
+		encoded = 0;
+	}
+	if (encoded > 255)
+	{
+		encoded = 255;
+	}
+	return (uint8_t)encoded;
+}
+
+static uint8_t clampSpeed(long speed)
+{
+	if (speed < 0)
+	{
+		return 0;
+	}
+	if (speed > 255)
+	{
+		return 255;
+	}
+	return (uint8_t)speed;
+}
+
+static void markProbeTimeout()
+{
+	if (!g_lastProbeResult.awaitingDownlink)
+	{
+		return;
+	}
+
+	g_lastProbeResult.awaitingDownlink = false;
+	g_lastProbeResult.downlinkOk = false;
+	g_lastProbeResult.outcome = PROBE_OUTCOME_DOWNLINK_TIMEOUT;
+	g_lastProbeResult.roundTripMs = 0;
+}
+
+static void buildBidirectionalFrame(gpsDate_t *frame, uint16_t sequence)
+{
+	uint8_t flags = 0;
+	uint16_t roundTripMs = clampRoundTrip(g_lastProbeResult.roundTripMs);
+
+	memset(bidirectionalFrame, 0, sizeof(bidirectionalFrame));
+	bidirectionalFrame[0] = BIDIRECTIONAL_FRAME_VERSION;
+	bidirectionalFrame[1] = g_probeMode;
+	bidirectionalFrame[2] = (g_probeSessionId >> 8) & 0xFF;
+	bidirectionalFrame[3] = g_probeSessionId & 0xFF;
+	bidirectionalFrame[4] = (sequence >> 8) & 0xFF;
+	bidirectionalFrame[5] = sequence & 0xFF;
+	memcpy(&bidirectionalFrame[6], frame->frameDate, 10);
+	bidirectionalFrame[16] = clampSpeed(frame->speed);
+
+	if (frame->txState)
+	{
+		flags |= 0x01;
+	}
+	if (CONFIRM_MESSAGE)
+	{
+		flags |= 0x02;
+	}
+	if (g_lastProbeResult.uplinkOk)
+	{
+		flags |= 0x04;
+	}
+	if (g_lastProbeResult.downlinkOk)
+	{
+		flags |= 0x08;
+	}
+	bidirectionalFrame[17] = flags;
+	bidirectionalFrame[18] = g_lastProbeResult.outcome;
+	bidirectionalFrame[19] = g_lastProbeResult.downlinkAttempts;
+	bidirectionalFrame[20] = (roundTripMs >> 8) & 0xFF;
+	bidirectionalFrame[21] = roundTripMs & 0xFF;
+	bidirectionalFrame[22] = encodeAckRssi(g_lastProbeResult.ackRssi);
+	bidirectionalFrame[23] = encodeAckSnr(g_lastProbeResult.ackSnr);
+	bidirectionalFrame[24] = g_lastProbeResult.ackGatewayId;
+	bidirectionalFrame[25] = 0;
+}
 
 void recvCallback(SERVICE_LORA_RECEIVE_T *data)
 {
@@ -100,6 +212,24 @@ void recvCallback(SERVICE_LORA_RECEIVE_T *data)
 		LORA_LOG("+EVT:FieldTester %d gateways", num_gateways);
 		LORA_LOG("+EVT:RSSI min %d max %d", min_rssi, max_rssi);
 		LORA_LOG("+EVT:Distance min %d max %d", min_distance, max_distance);
+	}
+	else if ((data->Port == BIDIRECTIONAL_ACK_PORT) && (data->BufferSize >= 7))
+	{
+		uint16_t sessionId = ((uint16_t)data->Buffer[1] << 8) | data->Buffer[2];
+		uint16_t sequence = ((uint16_t)data->Buffer[3] << 8) | data->Buffer[4];
+
+		if ((sessionId == g_probeSessionId) && (sequence == g_pendingProbeSequence))
+		{
+			g_lastProbeResult.sampleSequence = sequence;
+			g_lastProbeResult.downlinkOk = true;
+			g_lastProbeResult.awaitingDownlink = false;
+			g_lastProbeResult.roundTripMs = millis() - g_sendTime;
+			g_lastProbeResult.ackRssi = data->Rssi;
+			g_lastProbeResult.ackSnr = data->Snr;
+			g_lastProbeResult.downlinkAttempts += 1;
+			g_lastProbeResult.ackGatewayId = data->Buffer[6];
+			g_lastProbeResult.outcome = PROBE_OUTCOME_DOWNLINK_OK;
+		}
 	}
 }
 
@@ -141,12 +271,33 @@ void sendCallback(int32_t status)
 	{
 		sendSuccessCount++;
 		loraSendStatus = SEND_OK;
+		if ((g_probeMode == PROBE_MODE_BIDIRECTIONAL) && (g_discoveryMode == 0))
+		{
+			g_lastProbeResult.sampleSequence = g_pendingProbeSequence;
+			g_lastProbeResult.uplinkOk = true;
+			g_lastProbeResult.downlinkOk = false;
+			g_lastProbeResult.awaitingDownlink = true;
+			g_lastProbeResult.roundTripMs = 0;
+			g_lastProbeResult.ackRssi = 0;
+			g_lastProbeResult.ackSnr = 0;
+			g_lastProbeResult.ackGatewayId = 0;
+			g_lastProbeResult.downlinkAttempts = 0;
+			g_lastProbeResult.outcome = PROBE_OUTCOME_UPLINK_ONLY;
+		}
 		// LORA_LOG("Successfully send");
 	}
 	else
 	{
 		sendFailedCount++;
 		loraSendStatus = SEND_FAILED;
+		if ((g_probeMode == PROBE_MODE_BIDIRECTIONAL) && (g_discoveryMode == 0))
+		{
+			g_lastProbeResult.sampleSequence = g_pendingProbeSequence;
+			g_lastProbeResult.uplinkOk = false;
+			g_lastProbeResult.awaitingDownlink = false;
+			g_lastProbeResult.downlinkOk = false;
+			g_lastProbeResult.outcome = PROBE_OUTCOME_UPLINK_FAILED;
+		}
 		// LORA_LOG("Sending failed");
 	}
 	LORA_LOG("LoRaMacEventInfoStatus_t:%d Sending failed : %ld, Send Success: %ld", status, sendFailedCount, sendSuccessCount);
@@ -192,6 +343,8 @@ initState_t loraInit()
 		// node_device_eui[0], node_device_eui[1], node_device_eui[2], node_device_eui[3],
 		// node_device_eui[4], node_device_eui[5], node_device_eui[6], node_device_eui[7]);
 	}
+	g_probeSessionId = ((uint16_t)node_device_eui[6] << 8) | node_device_eui[7];
+	g_lastProbeResult.sessionId = g_probeSessionId;
 
 	// Set the network join mode.  ABP:   0  OTAA:  1.
 	api.lorawan.njm.set(1);
@@ -241,6 +394,30 @@ void loraSend(gpsDate_t *frame)
 			//				LORA_LOG("Send failed");
 			//				loraSendStatus = SEND_FAILED;
 			//			}
+			return;
+		}
+
+		if (g_probeMode == PROBE_MODE_BIDIRECTIONAL)
+		{
+			markProbeTimeout();
+			g_probeSequence++;
+			g_pendingProbeSequence = g_probeSequence;
+			buildBidirectionalFrame(frame, g_pendingProbeSequence);
+			g_sendTime = millis();
+			if (api.lorawan.send(sizeof(bidirectionalFrame), bidirectionalFrame, BIDIRECTIONAL_SEND_PORT, CONFIRM_MESSAGE, RETRY_TIMES))
+			{
+				LORA_LOG("Bidirectional probe enqueued");
+			}
+			else
+			{
+				LORA_LOG("Bidirectional probe send failed");
+				loraSendStatus = SEND_FAILED;
+				g_lastProbeResult.sampleSequence = g_pendingProbeSequence;
+				g_lastProbeResult.uplinkOk = false;
+				g_lastProbeResult.downlinkOk = false;
+				g_lastProbeResult.awaitingDownlink = false;
+				g_lastProbeResult.outcome = PROBE_OUTCOME_UPLINK_FAILED;
+			}
 			return;
 		}
 

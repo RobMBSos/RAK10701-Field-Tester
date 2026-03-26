@@ -8,6 +8,7 @@
 #define SEND_FREQ_OFFSET 0x00000002
 #define BACK_LIGHYT_OFFSET 0x00000008
 #define NETWORK_MODE_OFFSET 0x0000000B
+#define PROBE_MODE_OFFSET 0x0000000D
 #define APP_KEY_OFFSET 0x00000010
 #define BAND_SWITCH_OFFSET 0x00000030
 
@@ -46,6 +47,7 @@ uint8_t get_test_mode();
 void set_test_mode();
 bool init_frequency_at(void);
 bool init_networkMode_at(void);
+bool init_probeMode_at(void);
 bool init_setAppKEY_at(void);
 bool init_factoryTest_at(void);
 bool init_ver_at(void);

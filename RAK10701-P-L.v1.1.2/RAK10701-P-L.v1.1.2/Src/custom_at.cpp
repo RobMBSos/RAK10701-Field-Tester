@@ -1,7 +1,9 @@
 #include "../Inc/custom_at.h"
+#include "../Inc/lora.h"
 
 int freq_send_handler(SERIAL_PORT port, char *cmd, stParam *param);
 int network_mode_handler(SERIAL_PORT port, char *cmd, stParam *param);
+int probe_mode_handler(SERIAL_PORT port, char *cmd, stParam *param);
 int set_AppKey_handler(SERIAL_PORT port, char *cmd, stParam *param);
 int factory_test_handler(SERIAL_PORT port, char *cmd, stParam *param);
 int ver_handler(SERIAL_PORT port, char *cmd, stParam *param);
@@ -56,6 +58,13 @@ bool init_networkMode_at(void)
 	return api.system.atMode.add((char *)"FACTORYNETWORKMODE",
 								 (char *)"For production use, users should not operate this command",
 								 (char *)"FACTORYNETWORKMODE", network_mode_handler);
+}
+
+bool init_probeMode_at(void)
+{
+	return api.system.atMode.add((char *)"PROBEMODE",
+								 (char *)"Set/Get probe mode: legacy or bidirectional",
+								 (char *)"PROBEMODE", probe_mode_handler);
 }
 
 /**
@@ -297,6 +306,39 @@ int network_mode_handler(SERIAL_PORT port, char *cmd, stParam *param)
 		return AT_PARAM_ERROR;
 	}
 
+	return AT_OK;
+}
+
+int probe_mode_handler(SERIAL_PORT port, char *cmd, stParam *param)
+{
+	const char *mode = (g_probeMode == PROBE_MODE_BIDIRECTIONAL) ? "bidirectional" : "legacy";
+
+	if (param->argc == 1 && !strcmp(param->argv[0], "?"))
+	{
+		Serial.print(cmd);
+		Serial.printf("=%s\r\n", mode);
+		return AT_OK;
+	}
+
+	if (param->argc != 1)
+	{
+		return AT_PARAM_ERROR;
+	}
+
+	if (strcmp(param->argv[0], "legacy") == 0)
+	{
+		g_probeMode = PROBE_MODE_LEGACY;
+	}
+	else if (strcmp(param->argv[0], "bidirectional") == 0)
+	{
+		g_probeMode = PROBE_MODE_BIDIRECTIONAL;
+	}
+	else
+	{
+		return AT_PARAM_ERROR;
+	}
+
+	save_at_setting(PROBE_MODE_OFFSET);
 	return AT_OK;
 }
 
@@ -543,6 +585,22 @@ bool get_at_setting(uint32_t setting_type)
 		g_netWorkMode = flash_value[0];
 		return true;
 		break;
+	case PROBE_MODE_OFFSET:
+		if (!api.system.flash.get(PROBE_MODE_OFFSET, flash_value, 2))
+		{
+			g_probeMode = PROBE_MODE_LEGACY;
+			save_at_setting(PROBE_MODE_OFFSET);
+			return false;
+		}
+		if (flash_value[1] != 0xAA || flash_value[0] > PROBE_MODE_BIDIRECTIONAL)
+		{
+			g_probeMode = PROBE_MODE_LEGACY;
+			save_at_setting(PROBE_MODE_OFFSET);
+			return false;
+		}
+		g_probeMode = flash_value[0];
+		return true;
+		break;
 	case APP_KEY_OFFSET:
 		if (!api.system.flash.get(APP_KEY_OFFSET, flash_value, 17))
 		{
@@ -633,6 +691,13 @@ bool save_at_setting(uint32_t setting_type)
 		flash_value[0] = g_netWorkMode;
 		flash_value[1] = 0xAA;
 		wr_result = api.system.flash.set(NETWORK_MODE_OFFSET, flash_value, 2);
+		wr_result = true;
+		return wr_result;
+		break;
+	case PROBE_MODE_OFFSET:
+		flash_value[0] = g_probeMode;
+		flash_value[1] = 0xAA;
+		wr_result = api.system.flash.set(PROBE_MODE_OFFSET, flash_value, 2);
 		wr_result = true;
 		return wr_result;
 		break;

@@ -42,6 +42,52 @@
 
 2. When the GPS position is invalid of GPS is disable, the frame is full of 0
 
+## Bidirectional probe mode
+
+This fork adds an optional bidirectional probe mode without changing the legacy mapper payload.
+
+- legacy mapper mode remains on port `1`
+- discovery mode remains on port `3`
+- bidirectional probe uplink uses port `10`
+- bidirectional probe downlink acknowledgement uses port `11`
+
+Use the `AT+PROBEMODE` command to switch modes:
+
+- `AT+PROBEMODE=?` returns `legacy` or `bidirectional`
+- `AT+PROBEMODE=legacy`
+- `AT+PROBEMODE=bidirectional`
+
+### Bidirectional uplink format on port 10
+
+| Byte    | Usage |
+| ------- | ----- |
+| `0` | payload version |
+| `1` | probe mode |
+| `2 - 3` | session id |
+| `4 - 5` | sample sequence |
+| `6 - 15` | current GPS payload in the same `10`-byte compact format as port `1` |
+| `16` | speed in km/h, clamped to `255` |
+| `17` | flags: GPS valid, confirmed uplink, previous uplink ok, previous downlink ok |
+| `18` | previous sample outcome |
+| `19` | previous sample downlink attempts |
+| `20 - 21` | previous sample round trip in ms |
+| `22` | previous sample ack RSSI encoded as `rssi + 200` |
+| `23` | previous sample ack SNR encoded as `snr + 32` |
+| `24` | previous sample ack gateway id/hash |
+| `25` | reserved |
+
+The bidirectional payload reports the previous sample outcome because the device only knows whether downlink succeeded after the current uplink has already been sent.
+
+### Bidirectional acknowledgement format on port 11
+
+| Byte    | Usage |
+| ------- | ----- |
+| `0` | payload version |
+| `1 - 2` | echoed session id |
+| `3 - 4` | echoed sample sequence |
+| `5` | result code |
+| `6` | gateway id/hash |
+
    **downlink response format on port 2:**
 
 | Byte | Usage                         |

@@ -66,8 +66,10 @@ initState_t initPeripheral()
 
 	init_ver_at();
 	init_networkMode_at();
+	init_probeMode_at();
 	init_proDevInfo_at();
 	get_at_setting(NETWORK_MODE_OFFSET);
+	get_at_setting(PROBE_MODE_OFFSET);
 
 	if (loraInit() != NONE)
 	{
