@@ -28,6 +28,24 @@
 
 1. Now, simply click the **Upload** button in the environment. Wait a few seconds and if the upload is successful, the message **Done uploading.** will appear in the status bar.
 
+### **Step 5. Enable bidirectional probe mode**
+
+After flashing, open a serial terminal at `115200` baud and use the RUI custom AT command:
+
+- `ATC+PROBEMODE=?`
+- `ATC+PROBEMODE=bidirectional`
+- `ATC+PROBEMODE=?`
+
+The interval can be adjusted with the existing send-frequency command, for example:
+
+- `ATC+SENDFREQ=30`
+
+This fork is designed to work together with the LoRaWAN analyzer backend in:
+
+- `https://github.com/RobMBSos/rak_cs_analizer`
+
+The analyzer consumes the port `10` uplink, queues the automatic port `11` ack, and exposes the end-to-end results in its `Bidirectional` UI tab.
+
 ## Frame format
 
 1. The following Frame format are used:
@@ -51,11 +69,11 @@ This fork adds an optional bidirectional probe mode without changing the legacy 
 - bidirectional probe uplink uses port `10`
 - bidirectional probe downlink acknowledgement uses port `11`
 
-Use the `AT+PROBEMODE` command to switch modes:
+Use the `ATC+PROBEMODE` command to switch modes:
 
-- `AT+PROBEMODE=?` returns `legacy` or `bidirectional`
-- `AT+PROBEMODE=legacy`
-- `AT+PROBEMODE=bidirectional`
+- `ATC+PROBEMODE=?` returns `legacy` or `bidirectional`
+- `ATC+PROBEMODE=legacy`
+- `ATC+PROBEMODE=bidirectional`
 
 ### Bidirectional uplink format on port 10
 
@@ -87,6 +105,40 @@ The bidirectional payload reports the previous sample outcome because the device
 | `3 - 4` | echoed sample sequence |
 | `5` | result code |
 | `6` | gateway id/hash |
+
+### ChirpStack codec
+
+Use the companion decoder script from this repository:
+
+- `RAK10701-P-L.v1.1.2/RAK10701-P-L.v1.1.2/chirpstack_decoder.js`
+
+That decoder keeps compatibility with:
+
+- legacy GPS uplinks on port `1`
+- label payloads on port `5`
+- bidirectional probe uplinks on port `10`
+
+The analyzer backend expects the decoder to expose fields such as:
+
+- `session_id`
+- `sample_seq`
+- `test_mode`
+- `uplink_ok`
+- `downlink_ok`
+- `round_trip_ms`
+- `packet_outcome`
+
+### End-to-end workflow
+
+1. Flash this firmware to the field tester.
+2. Set `ATC+PROBEMODE=bidirectional`.
+3. Install `chirpstack_decoder.js` in ChirpStack.
+4. Connect ChirpStack MQTT to the analyzer backend.
+5. Run a field test.
+6. Validate results in the analyzer:
+   - `Bidirectional` tab
+   - `Analyzer Auto-ACK Queue`
+   - `E2E` map layer
 
    **downlink response format on port 2:**
 
